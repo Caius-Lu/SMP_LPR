@@ -1,39 +1,47 @@
-# SMP_LPR
+# SMP_LPR · 树莓派车牌识别与限高提示
 
-基于树莓派的车牌识别智能限高杆（2018 年作品，现仅维护文档，不再开发）。
+2018 年的原型项目，现仅维护文档。树莓派 3B+ 收到超高信号后抓拍车辆，识别车牌，再通过串口把结果交给点阵屏控制器。只想了解识别过程，可以先看单张图片，不必接摄像头、串口或 GPIO。
 
-系统分两部分：辨识部分以树莓派 3B+ 为核心处理器，激光对准模块判断车辆是否超高，超高则用摄像头抓拍，Python + OpenCV 做高斯去噪、灰度化、边缘检测、二值化、闭操作、字符分割、SVM 字符识别；识别结果经串口按自定义协议帧发给警示部分。警示部分以 STC12C5A32S2 为核心，点阵屏闪烁显示车牌，警示超高司机。
+## 先检查样例和模型
 
-## 入口文件（先看这里）
+请在仓库根目录运行下列命令。它们只用 Python 3 标准库检查文件和语法，不启动图形界面，也不会接触硬件。
 
-| 文件 | 作用 | 怎么跑 |
+```bash
+python -c "from pathlib import Path; files=['config.js','svm.dat','svmchinese.dat','aa.jpg']; print('Missing:', [p for p in files if not Path(p).is_file()])"
+python -m py_compile predict.py surface.py send.py
+```
+
+预期第一行输出 `Missing: []`，第二行无报错。这一步不验证识别准确率。样例文件为 `aa.jpg`、`bb.jpg`、`cc.jpg`、`ee.jpg`、`ff.jpg` 和 `gg.jpg`。
+
+## 用一张图读懂识别流程
+
+[识别代码](predict.py)先对图像去噪，提取边缘并合并邻近区域，找到可能的车牌。接着按颜色和几何形状筛选候选框，切出字符，再用两套 SVM 分别识别中文省份和字母数字。参数来自 [config.js](config.js)，内容是 JSON；程序使用第一组 `open` 为真的配置。
+
+在已适配的旧环境中，下面的示例从根目录读取两份模型，传入一张图片。不要直接运行 `python predict.py`：该文件末尾仍指向仓库没有附带的 `test/66.jpg`。
+
+```python
+from predict import CardPredictor
+
+reader = CardPredictor()
+reader.train_svm()  # 两个 .dat 文件都在时，加载已有模型
+chars, plate_image, color = reader.predict("aa.jpg")
+print("识别到的字符数：", len(chars), "车牌颜色：", color)
+```
+
+返回值依次是字符列表、裁出的车牌图和颜色。没有识别到字符时列表可以为空。请使用有权处理的图片，分享结果前遮盖车牌等可识别信息。
+
+## 运行条件与限制
+
+| 场景 | 入口 | 需要核对的条件 |
 | --- | --- | --- |
-| `surface.py` | 桌面演示界面（tkinter） | `python surface.py` |
-| `send.py` | 树莓派端主程序 | 在树莓派上 `python send.py` |
-| `predict.py` | 识别核心 `CardPredictor` | 被 `surface.py` / `send.py` 引用；直接跑则对 `test/66.jpg` 做一次识别演示 |
-| `config.js` | 两组识别调参 | 识别参数文件，不直接运行 |
+| 单图识别 | [predict.py](predict.py) | Python 3、OpenCV、NumPy。原代码按 `findContours` 返回 3 项解包，并使用 `np.int0`。如果出现解包错误或别名缺失，请先核对版本。 |
+| 桌面演示 | [surface.py](surface.py) | 另需带图形桌面的 Tkinter 和 Pillow。运行 `python surface.py` 后选「来自图片」。源码已使用 `Image.LANCZOS`。 |
+| 树莓派原型 | [send.py](send.py) | 另需 RPi.GPIO、picamera、pyserial 和匹配的硬件。代码读取 BCM 4，抓拍到 `img_bgr.jpg`，再向 `/dev/ttyAMA0` 分段写入 `#`、车牌、`%`，波特率 9600，编码 GB2312。 |
 
-桌面界面点“来自图片”选图，或点“来自摄像头”实时识别（约每 2 秒识别一次），显示车牌字符、车牌位置图和颜色（绿牌 / 黄牌 / 蓝牌）。
+当前仓库没有锁定完整依赖版本。新版 [OpenCV 的 Python 例子](https://docs.opencv.org/4.x/d4/d73/tutorial_py_contours_begin.html)只接收两个返回值。历史桌面代码每轮重置摄像头计时，不能保证每两秒识别一次；树莓派脚本也会重复初始化串口和模型。请勿把演示当作可直接部署的交通安全设备。
 
-树莓派端流程：GPIO 4 检测到超高车辆 → picamera 拍照存为 `img_bgr.jpg` → 识别 → 串口按 `#车牌%` 格式发送（`/dev/ttyAMA0`，9600 波特）。
+## 维护记录与许可
 
-## 依赖
+2026-10-30 移除了未被引用的旧测试文件。历史提交曾包含测试数据库凭据；删除当前文件不等于凭据失效，相关凭据应作废或轮换。请勿在示例、截图或日志中提交口令。
 
-- 桌面：Python 3、opencv-python、numpy、Pillow
-- 树莓派：另需 RPi.GPIO、picamera、pyserial
-- 模型文件 `svm.dat`、`svmchinese.dat` 已在仓库内，启动时由 `CardPredictor.train_svm()` 加载
-
-## 新环境注意
-
-代码写于 Python 3.5 时代。`surface.py` 用到的 `Image.ANTIALIAS` 在 Pillow 10 起已移除，新环境需改为 `Image.LANCZOS`。
-
-## 文件说明
-
-- `surface.py` / `predict.py` / `send.py`：见上表
-- `config.js`：两组识别参数（开运算、形态学核尺寸、行列数上限）
-- `svm.dat` / `svmchinese.dat`：SVM 模型数据（数字字母 / 中文省份）
-- `aa.jpg`–`gg.jpg`：示例图片
-
-## 安全说明
-
-2026-10-30 清理：删除了不被任何文件引用的 `MySQLCon.py`、`TheQt.py`、`UART.py`。其中 `MySQLCon.py` 是测试片段，且写明了远程 MySQL 的明文口令。该口令自 2018 年起公开可见，**请务必更换该数据库口令**；仅删除文件不能清除 git 历史中的记录，如需彻底清除需重写历史并强制推送，改动较大，另行确认后再做。
+代码许可见 [MIT 许可证](LICENSE)。
